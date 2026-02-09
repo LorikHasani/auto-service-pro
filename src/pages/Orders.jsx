@@ -21,9 +21,11 @@ export const Orders = () => {
   const [formData, setFormData] = useState({
     client_id: '',
     car_id: '',
+    service_id: '',
+    labor_cost: 0,
   })
-  const [orderItems, setOrderItems] = useState([
-    { service_id: '', service_name: '', quantity: 1, unit_price: 0, labor_cost: 0, parts_cost: 0 }
+  const [parts, setParts] = useState([
+    { name: '', quantity: 1, buy_price: 0, sell_price: 0 }
   ])
   const [submitting, setSubmitting] = useState(false)
   const [archiving, setArchiving] = useState(false)
@@ -36,46 +38,38 @@ export const Orders = () => {
     }
   }, [formData.client_id, cars])
 
-  const handleAddItem = () => {
-    setOrderItems([...orderItems, { 
-      service_id: '', 
-      service_name: '', 
-      quantity: 1, 
-      unit_price: 0, 
-      labor_cost: 0, 
-      parts_cost: 0 
-    }])
+  const handleAddPart = () => {
+    setParts([...parts, { name: '', quantity: 1, buy_price: 0, sell_price: 0 }])
   }
 
-  const handleRemoveItem = (index) => {
-    if (orderItems.length > 1) {
-      setOrderItems(orderItems.filter((_, i) => i !== index))
+  const handleRemovePart = (index) => {
+    if (parts.length > 1) {
+      setParts(parts.filter((_, i) => i !== index))
     }
   }
 
-  const handleItemChange = (index, field, value) => {
-    const newItems = [...orderItems]
-    newItems[index][field] = value
-    setOrderItems(newItems)
+  const handlePartChange = (index, field, value) => {
+    const newParts = [...parts]
+    newParts[index][field] = value
+    setParts(newParts)
   }
 
-  const handleServiceSelect = (index, serviceId) => {
-    const service = services.find(s => s.id === parseInt(serviceId))
-    if (service) {
-      handleItemChange(index, 'service_id', serviceId)
-      handleItemChange(index, 'service_name', service.name)
-      handleItemChange(index, 'unit_price', service.default_price || 0)
-    } else {
-      handleItemChange(index, 'service_id', '')
-      handleItemChange(index, 'service_name', '')
-      handleItemChange(index, 'unit_price', 0)
-    }
+  const calculateTotals = () => {
+    const laborCost = parseFloat(formData.labor_cost) || 0
+    const partsCost = parts.reduce((sum, part) => sum + (part.quantity * part.buy_price), 0)
+    const partsSold = parts.reduce((sum, part) => sum + (part.quantity * part.sell_price), 0)
+    const total = laborCost + partsSold
+    const profit = total - partsCost
+    
+    return { laborCost, partsCost, partsSold, total, profit }
   }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
     setSubmitting(true)
     try {
+      const selectedService = services.find(s => s.id === parseInt(formData.service_id))
+      
       const { data: order, error: orderError } = await supabase
         .from('orders')
         .insert([{ 
@@ -89,24 +83,30 @@ export const Orders = () => {
 
       if (orderError) throw orderError
 
-      const itemsToInsert = orderItems.map(item => ({
-        order_id: order.id,
-        service_name: item.service_name,
-        quantity: parseFloat(item.quantity),
-        unit_price: parseFloat(item.unit_price),
-        labor_cost: parseFloat(item.labor_cost),
-        parts_cost: parseFloat(item.parts_cost)
-      }))
+      // Create single order item with all parts combined
+      const totals = calculateTotals()
+      const partsDescription = parts
+        .filter(p => p.name)
+        .map(p => `${p.name} (${p.quantity}x)`)
+        .join(', ')
 
-      const { error: itemsError } = await supabase
+      const { error: itemError } = await supabase
         .from('order_items')
-        .insert(itemsToInsert)
+        .insert([{
+          order_id: order.id,
+          service_name: selectedService ? selectedService.name : 'Service',
+          description: partsDescription || null,
+          quantity: 1,
+          unit_price: totals.total,
+          labor_cost: totals.laborCost,
+          parts_cost: totals.partsCost
+        }])
 
-      if (itemsError) throw itemsError
+      if (itemError) throw itemError
 
       setIsModalOpen(false)
-      setFormData({ client_id: '', car_id: '' })
-      setOrderItems([{ service_id: '', service_name: '', quantity: 1, unit_price: 0, labor_cost: 0, parts_cost: 0 }])
+      setFormData({ client_id: '', car_id: '', service_id: '', labor_cost: 0 })
+      setParts([{ name: '', quantity: 1, buy_price: 0, sell_price: 0 }])
       refetch()
     } catch (error) {
       alert('Error creating order: ' + error.message)
@@ -168,8 +168,8 @@ export const Orders = () => {
         <thead>
           <tr>
             <th>Service</th>
-            <th>Qty</th>
-            <th>Price</th>
+            <th>Parts</th>
+            <th>Labor</th>
             <th>Total</th>
           </tr>
         </thead>
@@ -177,9 +177,9 @@ export const Orders = () => {
           ${items.map(item => `
             <tr>
               <td><strong>${item.service_name}</strong></td>
-              <td>${item.quantity}</td>
+              <td>${item.description || 'N/A'}</td>
+              <td>${formatCurrency(item.labor_cost)}</td>
               <td>${formatCurrency(item.unit_price)}</td>
-              <td>${formatCurrency(item.quantity * item.unit_price)}</td>
             </tr>
           `).join('')}
           <tr class="total-row">
@@ -196,6 +196,8 @@ export const Orders = () => {
   }
 
   if (loading) return <Loading />
+
+  const totals = calculateTotals()
 
   return (
     <div className="space-y-6">
@@ -233,7 +235,7 @@ export const Orders = () => {
               <TableHeaderCell>ID</TableHeaderCell>
               <TableHeaderCell>Client</TableHeaderCell>
               <TableHeaderCell>Vehicle</TableHeaderCell>
-              <TableHeaderCell>Services</TableHeaderCell>
+              <TableHeaderCell>Service</TableHeaderCell>
               <TableHeaderCell>Total</TableHeaderCell>
               <TableHeaderCell>Status</TableHeaderCell>
               <TableHeaderCell>Actions</TableHeaderCell>
@@ -254,9 +256,7 @@ export const Orders = () => {
                   </TableCell>
                   <TableCell>
                     <div className="text-sm text-gray-600">
-                      {order.order_items?.map((item, idx) => (
-                        <div key={idx}>• {item.service_name}</div>
-                      ))}
+                      {order.order_items?.[0]?.service_name || 'N/A'}
                     </div>
                   </TableCell>
                   <TableCell>
@@ -289,10 +289,10 @@ export const Orders = () => {
         )}
       </Card>
 
-      {/* Create Order Modal - Minimalist Design */}
+      {/* Create Order Modal - Simplified */}
       <Modal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} title="Create Order" size="md">
         <form onSubmit={handleSubmit} className="space-y-5">
-          {/* Client & Vehicle Selection */}
+          {/* Client & Vehicle */}
           <div className="grid grid-cols-2 gap-3">
             <Select 
               label="Client" 
@@ -317,107 +317,125 @@ export const Orders = () => {
             </Select>
           </div>
 
-          {/* Services Section */}
+          {/* Service Selection */}
+          <Select 
+            label="Service" 
+            value={formData.service_id} 
+            onChange={(e) => setFormData({ ...formData, service_id: e.target.value })} 
+            required
+          >
+            <option value="">Select Service</option>
+            {services.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </Select>
+
+          {/* Labor Cost */}
+          <Input
+            label="Labor Cost ($)"
+            type="number"
+            step="0.01"
+            min="0"
+            value={formData.labor_cost}
+            onChange={(e) => setFormData({ ...formData, labor_cost: e.target.value })}
+            placeholder="0.00"
+            required
+          />
+
+          {/* Parts Section */}
           <div className="border-t pt-4">
             <div className="flex justify-between items-center mb-3">
-              <h3 className="font-semibold text-dark-500">Services</h3>
-              <Button type="button" size="sm" onClick={handleAddItem}>
+              <h3 className="font-semibold text-dark-500">Parts</h3>
+              <Button type="button" size="sm" onClick={handleAddPart}>
                 <Plus className="w-4 h-4" />
               </Button>
             </div>
 
             <div className="space-y-3">
-              {orderItems.map((item, index) => (
+              {parts.map((part, index) => (
                 <div key={index} className="p-3 bg-gray-50 rounded-lg border border-gray-200">
-                  <div className="grid grid-cols-12 gap-2 items-start">
-                    {/* Service Dropdown */}
-                    <div className="col-span-5">
-                      <Select
-                        value={item.service_id}
-                        onChange={(e) => handleServiceSelect(index, e.target.value)}
-                      >
-                        <option value="">Select Service</option>
-                        {services.map(s => (
-                          <option key={s.id} value={s.id}>{s.name}</option>
-                        ))}
-                      </Select>
-                    </div>
-
-                    {/* Quantity */}
-                    <div className="col-span-2">
+                  <div className="space-y-2">
+                    {/* Part Name */}
+                    <div className="flex gap-2 items-center">
                       <Input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={item.quantity}
-                        onChange={(e) => handleItemChange(index, 'quantity', e.target.value)}
-                        placeholder="Qty"
-                        required
+                        placeholder="Part name"
+                        value={part.name}
+                        onChange={(e) => handlePartChange(index, 'name', e.target.value)}
+                        className="flex-1"
                       />
-                    </div>
-
-                    {/* Price */}
-                    <div className="col-span-2">
-                      <Input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={item.unit_price}
-                        onChange={(e) => handleItemChange(index, 'unit_price', e.target.value)}
-                        placeholder="Price"
-                        required
-                      />
-                    </div>
-
-                    {/* Total */}
-                    <div className="col-span-2 flex items-center">
-                      <span className="text-sm font-semibold text-dark-500">
-                        {formatCurrency(item.quantity * item.unit_price)}
-                      </span>
-                    </div>
-
-                    {/* Delete */}
-                    <div className="col-span-1 flex items-center">
-                      {orderItems.length > 1 && (
+                      {parts.length > 1 && (
                         <button
                           type="button"
-                          onClick={() => handleRemoveItem(index)}
-                          className="text-red-500 hover:text-red-700 p-1"
+                          onClick={() => handleRemovePart(index)}
+                          className="text-red-500 hover:text-red-700 p-2"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
                       )}
                     </div>
 
-                    {/* Labor & Parts - Collapsed row */}
-                    <div className="col-span-12 grid grid-cols-2 gap-2 mt-2">
+                    {/* Quantity, Buy Price, Sell Price */}
+                    <div className="grid grid-cols-3 gap-2">
                       <Input
                         type="number"
-                        step="0.01"
+                        step="1"
                         min="0"
-                        value={item.labor_cost}
-                        onChange={(e) => handleItemChange(index, 'labor_cost', e.target.value)}
-                        placeholder="Labor cost"
+                        placeholder="Qty"
+                        value={part.quantity}
+                        onChange={(e) => handlePartChange(index, 'quantity', e.target.value)}
                       />
                       <Input
                         type="number"
                         step="0.01"
                         min="0"
-                        value={item.parts_cost}
-                        onChange={(e) => handleItemChange(index, 'parts_cost', e.target.value)}
-                        placeholder="Parts cost"
+                        placeholder="Buy $"
+                        value={part.buy_price}
+                        onChange={(e) => handlePartChange(index, 'buy_price', e.target.value)}
+                      />
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        placeholder="Sell $"
+                        value={part.sell_price}
+                        onChange={(e) => handlePartChange(index, 'sell_price', e.target.value)}
                       />
                     </div>
+
+                    {/* Part Total */}
+                    {part.name && (
+                      <div className="text-xs text-gray-600">
+                        Cost: {formatCurrency(part.quantity * part.buy_price)} → 
+                        Sell: {formatCurrency(part.quantity * part.sell_price)} = 
+                        Profit: {formatCurrency((part.quantity * part.sell_price) - (part.quantity * part.buy_price))}
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}
             </div>
+          </div>
 
-            {/* Order Total */}
-            <div className="mt-4 p-3 bg-primary-50 rounded-lg flex justify-between items-center">
-              <span className="font-semibold text-dark-500">Order Total</span>
-              <span className="text-xl font-bold text-primary-600">
-                {formatCurrency(orderItems.reduce((sum, item) => sum + (item.quantity * item.unit_price), 0))}
+          {/* Totals Summary */}
+          <div className="border-t pt-4 space-y-2">
+            <div className="flex justify-between text-sm">
+              <span className="text-gray-600">Labor:</span>
+              <span className="font-semibold">{formatCurrency(totals.laborCost)}</span>
+            </div>
+            <div className="flex justify-between text-sm">
+              <span className="text-gray-600">Parts Cost:</span>
+              <span className="font-semibold text-red-600">-{formatCurrency(totals.partsCost)}</span>
+            </div>
+            <div className="flex justify-between text-sm">
+              <span className="text-gray-600">Parts Sold:</span>
+              <span className="font-semibold text-green-600">+{formatCurrency(totals.partsSold)}</span>
+            </div>
+            <div className="flex justify-between text-lg font-bold border-t pt-2">
+              <span>Total:</span>
+              <span className="text-primary-600">{formatCurrency(totals.total)}</span>
+            </div>
+            <div className="flex justify-between text-lg font-bold">
+              <span>Profit:</span>
+              <span className={totals.profit >= 0 ? 'text-green-600' : 'text-red-600'}>
+                {formatCurrency(totals.profit)}
               </span>
             </div>
           </div>
